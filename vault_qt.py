@@ -195,7 +195,8 @@ def load_or_create_state() -> tuple[bytes, dict, list[dict]]:
             if legacy is not None:
                 return _migrate_legacy(*legacy)
             try:
-                os.replace(VAULT_PATH, VAULT_PATH.with_name(VAULT_PATH.name + ".old"))
+                stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+                os.replace(VAULT_PATH, VAULT_PATH.with_name(f"{VAULT_PATH.name}.old-{stamp}"))
             except OSError:
                 pass
     # 旧版数据还在程序目录：自动迁移到用户目录
@@ -691,7 +692,7 @@ class EntryDialog(QDialog):
         lbl.setFont(make_font(13))
         lbl.setStyleSheet(f"color: {TEXT}; background: transparent;")
         lbl.setFixedWidth(42)
-        visible = bool(entry)
+        visible = False  # 编辑时也默认隐藏，避免明文直接出现在屏幕上
         edit = QLineEdit(entry.get("password", "") if entry else "", row)
         edit.setPlaceholderText("输入密码")
         edit.setFont(make_font(14))
@@ -770,6 +771,12 @@ class EntryDialog(QDialog):
                     return True
         elif obj in (self.platform, self.password) and event.type() == QEvent.FocusIn:
             self.popup.hide()
+        if obj in (self.platform, self.account, self.password) and event.type() == QEvent.KeyPress \
+                and isinstance(event, QKeyEvent) and event.key() in (Qt.Key_Return, Qt.Key_Enter) \
+                and not (obj is self.account and self.popup.isVisible()):
+            # 账号框里回车优先选邮箱后缀（上面已处理），其余情况回车直接保存
+            self._on_save()
+            return True
         return super().eventFilter(obj, event)
 
     def moveEvent(self, e):
@@ -922,7 +929,9 @@ class EntryCard(QFrame):
 
         self.val_acc, self.copy_acc, _ = self._value_row(root, "账号", acc, False, on_copy, f_val)
         self.val_pwd, self.copy_pwd, self.eye_btn = self._value_row(root, "密码", entry.get("password", ""), True, on_copy, f_val)
-        self._update_pwd()
+        self.title.setToolTip(plat)
+        self.val_acc.setToolTip(acc)
+        self.set_card_width(self.card_w)
         self.setMouseTracking(True)
 
     def _value_row(self, root, label, value, is_pwd, on_copy, f_val):
@@ -956,6 +965,16 @@ class EntryCard(QFrame):
         root.addLayout(row)
         root.addSpacing(17)
         return val, copy, eye
+
+    def set_card_width(self, w: int):
+        """窗口缩放时由主窗口统一调整卡片宽度，文字随之重新省略。"""
+        self.card_w = int(w)
+        self.setFixedWidth(self.card_w)
+        title_avail = self.card_w - self.PAD * 2 - self.BTN_W * 2 - 10
+        self.title.setText(elide(self.entry.get("platform", ""), self.title.font(), title_avail))
+        acc_avail = self.card_w - (self.PAD * 2 + self.KEY_W + 10 + self.BTN_W + 10)
+        self.val_acc.setText(elide(self.entry.get("account", ""), self.val_acc.font(), acc_avail))
+        self._update_pwd()
 
     def _update_pwd(self):
         shown = self.global_reveal or self.revealed
@@ -1084,7 +1103,16 @@ class VaultWindow(QMainWindow):
 
         self._cards = []
         self._empty = None
+        self._in_layout = False
+        self._toast_timer = None
+        self.scroll.viewport().installEventFilter(self)
         self.refresh()
+
+    def eventFilter(self, obj, event):
+        # 滚动区尺寸变化（拖动窗口/最大化/滚动条出现）时立即重排卡片
+        if obj is self.scroll.viewport() and event.type() == QEvent.Resize:
+            QTimer.singleShot(0, self._layout_cards)
+        return super().eventFilter(obj, event)
 
     def _on_global_reveal(self, on):
         for c in self._cards:
@@ -1092,37 +1120,61 @@ class VaultWindow(QMainWindow):
 
     def _status(self, msg):
         self.toast.setText(msg)
-        QTimer.singleShot(3000, lambda: self.toast.setText(""))
+        if self._toast_timer is not None:
+            self._toast_timer.stop()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(lambda: self.toast.setText(""))
+        self._toast_timer.start(3000)
 
     def _clear_cards(self):
         for c in self._cards:
+            c.hide()
             c.deleteLater()
         self._cards = []
         if self._empty is not None:
+            self._empty.hide()
             self._empty.deleteLater()
             self._empty = None
 
     def _layout_cards(self):
-        """自适应换行流式排布，四周留白，最大化/缩放时实时重排。"""
-        pad = 20                       # 卡片区四周留白，与搜索栏/底栏对齐
-        gap = 14
-        vp_w = self.scroll.viewport().width()
-        right = max(vp_w - pad - 4, pad + 200)   # -4 给滚动条留余量
-        if self._empty is not None:
-            self._empty.move(pad, pad)
-            self.cards_host.setMinimumHeight(130 + pad * 2)
+        """响应式排布：按窗口宽度决定列数，卡片等宽填满一行，缩放时实时重排。"""
+        if self._in_layout:
             return
-        x, y, row_h = pad, pad, 0
-        for c in self._cards:
-            w, h = c.width(), c.height()
-            if x > pad and x + w > right:
-                x = pad
-                y += row_h + gap
-                row_h = 0
-            c.move(x, y)
-            x += w + gap
-            row_h = max(row_h, h)
-        self.cards_host.setMinimumHeight(y + row_h + pad)
+        self._in_layout = True
+        try:
+            pad = 20                       # 卡片区四周留白，与搜索栏/底栏对齐
+            gap = 14
+            vp_w = self.scroll.viewport().width()
+            avail = max(vp_w - pad * 2 - 4, 200)   # -4 给滚动条留余量
+            if self._empty is not None:
+                w = min(340, avail)
+                self._empty.setFixedWidth(w)
+                self._empty.move(pad + max(0, (avail - w) // 2), pad)
+                self.cards_host.setMinimumHeight(130 + pad * 2)
+                return
+            min_card_w = 320
+            cols = max(1, (avail + gap) // (min_card_w + gap))
+            card_w = min((avail - (cols - 1) * gap) // cols, 520)
+            row_w = cols * card_w + (cols - 1) * gap
+            start_x = pad + max(0, (avail - row_w) // 2)
+            x, y, row_h, col = start_x, pad, 0, 0
+            for c in self._cards:
+                if c.width() != card_w:
+                    c.set_card_width(card_w)
+                    c.adjustSize()
+                if col >= cols:
+                    col = 0
+                    x = start_x
+                    y += row_h + gap
+                    row_h = 0
+                c.move(x, y)
+                x += card_w + gap
+                row_h = max(row_h, c.height())
+                col += 1
+            self.cards_host.setMinimumHeight(y + row_h + pad)
+        finally:
+            self._in_layout = False
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1134,6 +1186,7 @@ class VaultWindow(QMainWindow):
                  or kw in e.get("account", "").lower()]
         self.count.setText(f"共 {len(self.entries)} 条账号密码" +
                            (f" · 筛选出 {len(shown)} 条" if kw else ""))
+        revealed_ids = {c.entry.get("id") for c in self._cards if c.revealed}
         times = [e.get("updated", "") for e in self.entries if e.get("updated")]
         self.last_time.setText(f"最近添加：{max(times)}" if times else "暂无添加记录")
         self._clear_cards()
@@ -1155,16 +1208,26 @@ class VaultWindow(QMainWindow):
         else:
             for e in shown:
                 card = EntryCard(e, self.edit_entry, self.delete_entry, self.copy_value, self.cards_host)
+                card.revealed = e.get("id") in revealed_ids
                 card.set_global_reveal(self.switch.isChecked())
                 card.show()
                 card.adjustSize()
                 self._cards.append(card)
         self._layout_cards()
 
+    def _is_duplicate(self, platform, account, exclude_id=None):
+        return any(e.get("id") != exclude_id
+                   and e.get("platform", "").strip().lower() == platform.strip().lower()
+                   and e.get("account", "").strip().lower() == account.strip().lower()
+                   for e in self.entries)
+
     def add_entry(self):
         dlg = EntryDialog(self)
         if dlg.exec() == QDialog.Accepted:
             platform, account, password = dlg.values
+            if self._is_duplicate(platform, account):
+                QMessageBox.warning(self, "提示", "这个平台下已经有相同账号了，没有重复添加。")
+                return
             self.entries.insert(0, {
                 "id": uuid.uuid4().hex, "platform": platform, "account": account,
                 "password": password, "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -1177,6 +1240,9 @@ class VaultWindow(QMainWindow):
         dlg = EntryDialog(self, entry)
         if dlg.exec() == QDialog.Accepted:
             platform, account, password = dlg.values
+            if self._is_duplicate(platform, account, exclude_id=entry["id"]):
+                QMessageBox.warning(self, "提示", "这个平台下已经有相同账号了，没有保存修改。")
+                return
             for item in self.entries:
                 if item["id"] == entry["id"]:
                     item.update(platform=platform, account=account, password=password,
