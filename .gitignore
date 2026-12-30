@@ -1,0 +1,41 @@
+# PyInstaller 打包产物（不要上传）
+_internal/
+dist/
+build/
+*.spec
+*.exe
+
+# 密码数据（绝对不要上传）
+vault.dat
+vault.dat.old
+vault.key
+*.dat
+*.key
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
