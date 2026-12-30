@@ -1104,6 +1104,8 @@ class VaultWindow(QMainWindow):
         self._cards = []
         self._empty = None
         self._in_layout = False
+        self._last_cols = None
+        self._anims = []
         self._toast_timer = None
         self.scroll.viewport().installEventFilter(self)
         self.refresh()
@@ -1158,6 +1160,13 @@ class VaultWindow(QMainWindow):
             card_w = min((avail - (cols - 1) * gap) // cols, 520)
             row_w = cols * card_w + (cols - 1) * gap
             start_x = pad + max(0, (avail - row_w) // 2)
+            # 列数变化时卡片平滑滑到新位置；同列数拖动时实时跟随、不加延迟
+            animate = (self._last_cols is not None and cols != self._last_cols
+                       and self.isVisible() and bool(self._cards))
+            self._last_cols = cols
+            for a in self._anims:
+                a.stop()
+            self._anims = []
             x, y, row_h, col = start_x, pad, 0, 0
             for c in self._cards:
                 if c.width() != card_w:
@@ -1168,7 +1177,16 @@ class VaultWindow(QMainWindow):
                     x = start_x
                     y += row_h + gap
                     row_h = 0
-                c.move(x, y)
+                if animate and c.pos() != QPoint(x, y):
+                    anim = QPropertyAnimation(c, b"pos", self)
+                    anim.setDuration(180)
+                    anim.setStartValue(c.pos())
+                    anim.setEndValue(QPoint(x, y))
+                    anim.setEasingCurve(QEasingCurve.OutCubic)
+                    anim.start()
+                    self._anims.append(anim)
+                else:
+                    c.move(x, y)
                 x += card_w + gap
                 row_h = max(row_h, c.height())
                 col += 1
@@ -1181,6 +1199,10 @@ class VaultWindow(QMainWindow):
         QTimer.singleShot(0, self._layout_cards)
 
     def refresh(self):
+        for a in self._anims:
+            a.stop()
+        self._anims = []
+        self._last_cols = None
         kw = self.search.text().strip().lower()
         shown = [e for e in self.entries if not kw or kw in e.get("platform", "").lower()
                  or kw in e.get("account", "").lower()]
