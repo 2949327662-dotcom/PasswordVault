@@ -1,0 +1,33 @@
+name: Build Windows exe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install PySide6 cryptography pyinstaller
+      - name: Build
+        run: pyinstaller --noconfirm --windowed --name PasswordVault --icon icon.ico --add-data "icon.png;." vault_qt.py
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/PasswordVault -DestinationPath PasswordVault-v1.0.1.zip
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.1
+          name: 密码本 v1.0.1
+          body: |
+            修复窗口缩放时卡片不重排的问题：卡片改为响应式等宽排布，拖动窗口/最大化时实时改变列数与位置。
+            其他修复：编辑时密码默认隐藏、回车保存、重复账号拦截、提示消息计时、搜索刷新保留已显示密码状态。
+            解压后双击 PasswordVault.exe 即可运行，数据仍保存在 %APPDATA%\PasswordVault，不受替换程序影响。
+          files: PasswordVault-v1.0.1.zip
