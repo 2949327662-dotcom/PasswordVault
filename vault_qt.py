@@ -6,13 +6,15 @@ import base64
 import ctypes
 import json
 import os
+import random
 import sys
+import zlib
 import uuid
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QPoint, QPointF, QRect, QRectF, QTimer, QPropertyAnimation, QEasingCurve, Property, Signal, QEvent
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QBrush, QCursor, QKeyEvent, QGuiApplication
+from PySide6.QtCore import Qt, QSize, QPoint, QPointF, QRect, QRectF, QTimer, QPropertyAnimation, QEasingCurve, Property, Signal, QEvent, QSettings
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QBrush, QCursor, QKeyEvent, QGuiApplication, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QLineEdit, QPushButton,
     QAbstractButton, QVBoxLayout, QHBoxLayout, QGridLayout, QLayout, QDialog,
@@ -870,7 +872,7 @@ class ConfirmDialog(QDialog):
 
 # ----------------------------- 记录卡片 -----------------------------
 class EntryCard(QFrame):
-    PAD = 16
+    PAD = 14
     KEY_W = 42
     BTN_W = 36
 
@@ -901,7 +903,7 @@ class EntryCard(QFrame):
         self.setFixedWidth(self.card_w)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(self.PAD, 16, self.PAD, 14)
+        root.setContentsMargins(self.PAD, 10, self.PAD, 8)
         root.setSpacing(0)
 
         head = QHBoxLayout()
@@ -920,7 +922,7 @@ class EntryCard(QFrame):
         head.addWidget(self.edit_btn)
         head.addWidget(self.del_btn)
         root.addLayout(head)
-        root.addSpacing(14)
+        root.addSpacing(8)
 
         line = QWidget(self)
         line.setFixedHeight(1)
@@ -929,8 +931,6 @@ class EntryCard(QFrame):
 
         self.val_acc, self.copy_acc, _ = self._value_row(root, "账号", acc, False, on_copy, f_val)
         self.val_pwd, self.copy_pwd, self.eye_btn = self._value_row(root, "密码", entry.get("password", ""), True, on_copy, f_val)
-        self.title.setToolTip(plat)
-        self.val_acc.setToolTip(acc)
         self.set_card_width(self.card_w)
         self.setMouseTracking(True)
 
@@ -961,9 +961,9 @@ class EntryCard(QFrame):
         copy.setFixedWidth(self.BTN_W)
         copy.clicked.connect(lambda: on_copy(value, label))
         row.addWidget(copy)
-        root.addSpacing(17)
+        root.addSpacing(10)
         root.addLayout(row)
-        root.addSpacing(17)
+        root.addSpacing(10)
         return val, copy, eye
 
     def set_card_width(self, w: int):
@@ -1015,7 +1015,7 @@ class VaultWindow(QMainWindow):
         super().__init__()
         self.dek, self.vault, self.entries = dek, vault, entries
         self.setWindowTitle("密码本")
-        self.resize(780, 580)
+        self.resize(920, 640)
         self.setMinimumSize(600, 440)
         if ICON_PATH.exists():
             self.setWindowIcon(QIcon(str(ICON_PATH)))
@@ -1033,10 +1033,10 @@ class VaultWindow(QMainWindow):
         nav.setObjectName("nav")
         nav.setStyleSheet(f"#nav {{ background: {WHITE}; border-bottom: 1px solid {SEPARATOR}; }}")
         nl = QVBoxLayout(nav)
-        nl.setContentsMargins(24, 18, 24, 14)
+        nl.setContentsMargins(20, 10, 20, 8)
         nl.setSpacing(4)
         brand = QLabel("密码本", nav)
-        brand.setFont(make_font(26, True))
+        brand.setFont(make_font(22, True))
         brand.setStyleSheet(f"color: {TEXT}; background: transparent;")
         self.count = QLabel("", nav)
         self.count.setFont(make_font(12))
@@ -1044,11 +1044,11 @@ class VaultWindow(QMainWindow):
         nl.addWidget(brand)
         nl.addWidget(self.count)
         outer.addWidget(nav)
-        outer.addSpacing(16)
+        outer.addSpacing(10)
 
         self.search = SearchBar(self.refresh, root)
         bar = QHBoxLayout()
-        bar.setContentsMargins(20, 0, 20, 0)
+        bar.setContentsMargins(16, 0, 16, 0)
         bar.addWidget(self.search)
         outer.addLayout(bar)
         outer.addSpacing(4)
@@ -1069,7 +1069,7 @@ class VaultWindow(QMainWindow):
 
         # 底部一行：密码常显 + 最近添加 + 添加账号
         foot = QHBoxLayout()
-        foot.setContentsMargins(20, 14, 20, 16)
+        foot.setContentsMargins(16, 8, 16, 10)
         foot.setSpacing(10)
         self.switch = IOSSwitch(root)
         self.switch.toggled.connect(self._on_global_reveal)
@@ -1083,7 +1083,7 @@ class VaultWindow(QMainWindow):
         self.toast.setFont(make_font(12))
         self.toast.setStyleSheet(f"color: {BLUE}; background: transparent;")
         self.add_btn = QPushButton("＋ 添加账号", root)
-        self.add_btn.setFixedHeight(42)
+        self.add_btn.setFixedHeight(38)
         self.add_btn.setFont(make_font(14, True))
         self.add_btn.setCursor(QCursor(Qt.PointingHandCursor))
         self.add_btn.setStyleSheet(
@@ -1109,6 +1109,20 @@ class VaultWindow(QMainWindow):
         self._toast_timer = None
         self.scroll.viewport().installEventFilter(self)
         self.refresh()
+        # 记住上次窗口大小/位置，下次打开不用重新拉
+        geo = QSettings("PasswordVault", "PasswordVault").value("geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        # 快捷键：Ctrl+F 搜索、Ctrl+N 添加、Esc 清空搜索
+        QShortcut(QKeySequence("Ctrl+F"), self,
+                  activated=lambda: (self.search.edit.setFocus(), self.search.edit.selectAll()))
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.add_entry)
+        QShortcut(QKeySequence("Escape"), self,
+                  activated=lambda: self.search.edit.setText(""))
+
+    def closeEvent(self, e):
+        QSettings("PasswordVault", "PasswordVault").setValue("geometry", self.saveGeometry())
+        super().closeEvent(e)
 
     def eventFilter(self, obj, event):
         # 滚动区尺寸变化（拖动窗口/最大化/滚动条出现）时立即重排卡片
@@ -1145,8 +1159,8 @@ class VaultWindow(QMainWindow):
             return
         self._in_layout = True
         try:
-            pad = 20                       # 卡片区四周留白，与搜索栏/底栏对齐
-            gap = 14
+            pad = 16                       # 卡片区四周留白，与搜索栏/底栏对齐
+            gap = 12
             vp_w = self.scroll.viewport().width()
             avail = max(vp_w - pad * 2 - 4, 200)   # -4 给滚动条留余量
             if self._empty is not None:
@@ -1155,11 +1169,8 @@ class VaultWindow(QMainWindow):
                 self._empty.move(pad + max(0, (avail - w) // 2), pad)
                 self.cards_host.setMinimumHeight(130 + pad * 2)
                 return
-            min_card_w = 320
+            min_card_w = 260
             cols = max(1, (avail + gap) // (min_card_w + gap))
-            card_w = min((avail - (cols - 1) * gap) // cols, 520)
-            row_w = cols * card_w + (cols - 1) * gap
-            start_x = pad + max(0, (avail - row_w) // 2)
             # 列数变化时卡片平滑滑到新位置；同列数拖动时实时跟随、不加延迟
             animate = (self._last_cols is not None and cols != self._last_cols
                        and self.isVisible() and bool(self._cards))
@@ -1167,29 +1178,44 @@ class VaultWindow(QMainWindow):
             for a in self._anims:
                 a.stop()
             self._anims = []
-            x, y, row_h, col = start_x, pad, 0, 0
-            for c in self._cards:
-                if c.width() != card_w:
-                    c.set_card_width(card_w)
-                    c.adjustSize()
-                if col >= cols:
-                    col = 0
-                    x = start_x
-                    y += row_h + gap
-                    row_h = 0
-                if animate and c.pos() != QPoint(x, y):
-                    anim = QPropertyAnimation(c, b"pos", self)
-                    anim.setDuration(180)
-                    anim.setStartValue(c.pos())
-                    anim.setEndValue(QPoint(x, y))
-                    anim.setEasingCurve(QEasingCurve.OutCubic)
-                    anim.start()
-                    self._anims.append(anim)
+            y, row_h = pad, 0
+            for row_start in range(0, len(self._cards), cols):
+                row = self._cards[row_start:row_start + cols]
+                n = len(row)
+                # 整行严丝合缝填满，但每张宽度带一点随机差异，不那么工整；
+                # 随机种子绑定记录 id + 列数，拖动时不抖，列数变了重新随机
+                total_w = avail - (n - 1) * gap
+                if n == cols:
+                    weights = []
+                    for c in row:
+                        seed = zlib.crc32(f"{c.entry.get('id','')}|{cols}".encode())
+                        weights.append(random.Random(seed).uniform(0.9, 1.1))
+                    widths = [max(240, int(total_w * w / sum(weights))) for w in weights]
+                    widths[-1] += total_w - sum(widths)
                 else:
-                    c.move(x, y)
-                x += card_w + gap
-                row_h = max(row_h, c.height())
-                col += 1
+                    # 最后一行不满：保持接近其他行的宽度，左对齐
+                    base = min((avail - (cols - 1) * gap) // cols, 520)
+                    widths = [base] * n
+                x = pad
+                row_h = 0
+                for c, w in zip(row, widths):
+                    if c.width() != w:
+                        c.set_card_width(w)
+                        c.adjustSize()
+                    if animate and c.pos() != QPoint(x, y):
+                        anim = QPropertyAnimation(c, b"pos", self)
+                        anim.setDuration(180)
+                        anim.setStartValue(c.pos())
+                        anim.setEndValue(QPoint(x, y))
+                        anim.setEasingCurve(QEasingCurve.OutCubic)
+                        anim.start()
+                        self._anims.append(anim)
+                    else:
+                        c.move(x, y)
+                    x += w + gap
+                    row_h = max(row_h, c.height())
+                y += row_h + gap
+            y -= gap
             self.cards_host.setMinimumHeight(y + row_h + pad)
         finally:
             self._in_layout = False
